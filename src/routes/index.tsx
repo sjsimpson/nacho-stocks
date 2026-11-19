@@ -3,7 +3,7 @@ import { LineChartIcon, ShieldCheckIcon, UsersIcon } from 'lucide-react'
 import { PublicLayout } from '@/components/public-layout'
 import { Button } from '@/components/ui/button'
 import { formatCents } from '@/lib/money'
-import { STARTING_CASH_CENTS } from '@/lib/constants'
+import { STARTING_CASH_CENTS, TAGLINE } from '@/lib/constants'
 
 export const Route = createFileRoute('/')({ component: Home })
 
@@ -30,6 +30,9 @@ function Home() {
   return (
     <PublicLayout user={user}>
       <section className="mx-auto max-w-3xl px-4 py-20 text-center">
+        <p className="mb-3 text-sm font-medium text-muted-foreground">
+          {TAGLINE}
+        </p>
         <h1 className="text-4xl font-bold tracking-tight sm:text-5xl">
           Learn to invest without the risk
         </h1>

@@ -10,6 +10,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { NotFound } from '@/components/not-found'
 import { sessionQuery } from '@/lib/queries'
 import appCss from '../styles.css?url'
+import { TAGLINE } from '@/lib/constants'
 
 export interface RouterContext {
   queryClient: QueryClient
@@ -26,7 +27,7 @@ export const Route = createRootRouteWithContext<RouterContext>()({
       { title: 'Nacho Stocks' },
       {
         name: 'description',
-        content: 'Practice investing with paper money. Built for classrooms.',
+        content: `${TAGLINE}. Practice investing with paper money. Built for classrooms.`,
       },
     ],
     links: [{ rel: 'stylesheet', href: appCss }],
