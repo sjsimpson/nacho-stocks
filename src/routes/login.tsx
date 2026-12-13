@@ -76,8 +76,8 @@ function Login() {
 
   return (
     <PublicLayout user={user}>
-      <div className="mx-auto max-w-sm px-4 py-16">
-        <p className="mb-4 text-center text-sm text-muted-foreground">
+      <div className="mx-auto max-w-sm px-4 py-4 sm:py-16">
+        <p className="mb-3 text-center text-sm text-muted-foreground sm:mb-4">
           {TAGLINE}
         </p>
         <Card>
@@ -89,7 +89,7 @@ function Login() {
           </CardHeader>
           <CardContent>
             <form method="post" onSubmit={onSubmit} noValidate>
-              <FieldGroup>
+              <FieldGroup className="gap-4 sm:gap-5">
                 <Field>
                   <FieldLabel htmlFor="identifier">
                     Username or email
