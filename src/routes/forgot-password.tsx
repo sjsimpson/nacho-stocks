@@ -38,7 +38,7 @@ function ForgotPassword() {
 
   return (
     <PublicLayout user={user}>
-      <div className="mx-auto max-w-sm px-4 py-16">
+      <div className="mx-auto max-w-sm px-4 py-4 sm:py-16">
         <Card>
           <CardHeader>
             <CardTitle>
@@ -57,7 +57,7 @@ function ForgotPassword() {
               </p>
             ) : (
               <form method="post" onSubmit={onSubmit}>
-                <FieldGroup>
+                <FieldGroup className="gap-4 sm:gap-5">
                   <Field>
                     <FieldLabel htmlFor="email">Email</FieldLabel>
                     <Input
