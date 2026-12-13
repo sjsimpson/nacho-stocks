@@ -2,7 +2,7 @@
 
 Paper-trading app for classrooms. Students trade real US stocks with play money ($10k start). Teachers create classes, share a join code, and view students' portfolios.
 
-Single TanStack Start app (React 19, Vite, Nitro) deployed to Vercel. v1 (Express + Mongo + webpack) lives on the `v1` branch.
+Single TanStack Start app (React 19, Vite, Nitro) deployed to Vercel. Only `main` deploys (Hobby plan, no preview builds). `vercel.json` `git.deploymentEnabled` must use `**`, not `*`: `*` skips branch names with slashes. v1 (Express + Mongo + webpack) lives on the `v1` branch.
 
 ## Stack
 
@@ -23,6 +23,7 @@ Single TanStack Start app (React 19, Vite, Nitro) deployed to Vercel. v1 (Expres
 - `pnpm typecheck`, `pnpm lint`, `pnpm test` (vitest, `src/**/*.test.ts`) - run all three before committing
 - `pnpm db:generate` then `pnpm db:migrate` after schema changes. Vercel runs migrations on deploy (`vercel-build`), so keep migrations backward compatible with the running version.
 - `pnpm env:check` - first step of `vercel-build`; fails the deploy when a var `src/lib/server/env-schema.ts` requires is missing or invalid. Add new env vars there (and to `.env.example`).
+- `scripts/qa-stack up|down` - throwaway QA copy of the app on random ports, so testing never fights over :3000. The `qa` skill drives it.
 - `pnpm auth:generate` - regenerate `src/db/auth-schema.ts` after BetterAuth config changes. It overwrites the file; re-add `.notNull()` on `cashCents`.
 - `pnpm db:generate` prompts interactively on column renames; run it in a real terminal.
 - `pnpm admin:grant <username|email>` - bootstrap the first admin (any DB via `DATABASE_URL`). Later admins: `/admin` > Users.
