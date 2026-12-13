@@ -15,6 +15,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
+import { TAGLINE } from '@/lib/constants'
 import {
   Field,
   FieldError,
@@ -76,6 +77,9 @@ function Login() {
   return (
     <PublicLayout user={user}>
       <div className="mx-auto max-w-sm px-4 py-16">
+        <p className="mb-4 text-center text-sm text-muted-foreground">
+          {TAGLINE}
+        </p>
         <Card>
           <CardHeader>
             <CardTitle>
