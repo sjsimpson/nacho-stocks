@@ -17,7 +17,7 @@
     "db:migrate": "drizzle-kit migrate",
     "db:studio": "drizzle-kit studio",
     "auth:generate": "sh -c 'set -a; . ./.env; set +a; pnpm dlx auth@latest generate --config src/lib/server/auth.ts --output src/db/auth-schema.ts -y'",
-    "inngest:dev": "pnpm dlx inngest-cli@latest dev -p 8388 --no-discovery -u http://localhost:3000/api/inngest",
+    "inngest:dev": "pnpm exec inngest-cli dev -p 8388 --no-discovery -u http://localhost:3000/api/inngest",
     "test": "vitest run",
     "admin:grant": "tsx --env-file=.env scripts/grant-admin.ts"
   },
@@ -66,6 +66,7 @@
     "dotenv": "^18.0.7",
     "drizzle-kit": "^0.31.11",
     "eslint": "^10",
+    "inngest-cli": "1.56.0",
     "prettier": "^3.9.9",
     "prettier-plugin-tailwindcss": "^0.8.1",
     "tsx": "^4.23.15",

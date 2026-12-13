@@ -2,6 +2,7 @@ packages: []
 
 allowBuilds:
   esbuild: true
+  inngest-cli: true
   lightningcss: true
   unrs-resolver: true
   msw: false
