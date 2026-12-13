@@ -1,0 +1,22 @@
+# Services for scripts/qa-stack, one compose project per stack; never run on
+# its own. Each publishes a random 127.0.0.1 port (qa-stack reads it back with
+# `docker compose port`). QA_SERVICES in qa-stack.conf picks the profiles.
+# Add a service: a profile named after it, a random loopback port, no
+# container_name, no host volumes.
+services:
+  postgres:
+    profiles: [postgres]
+    image: postgres:17-alpine
+    environment: { POSTGRES_USER: qa, POSTGRES_PASSWORD: qa, POSTGRES_DB: qa }
+    ports: ["127.0.0.1::5432"]
+    tmpfs: [/var/lib/postgresql/data]
+  mysql:
+    profiles: [mysql]
+    image: mysql:8.4
+    environment: { MYSQL_ROOT_PASSWORD: qa, MYSQL_DATABASE: qa }
+    ports: ["127.0.0.1::3306"]
+    tmpfs: [/var/lib/mysql]
+  redis:
+    profiles: [redis]
+    image: redis:7-alpine
+    ports: ["127.0.0.1::6379"]
