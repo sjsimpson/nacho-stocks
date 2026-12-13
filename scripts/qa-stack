@@ -1,0 +1,260 @@
+#!/usr/bin/env bash
+# Throwaway QA copy of this repo, one per worktree: services in Docker on
+# random 127.0.0.1 ports, apps on the host from this worktree on random ports.
+#   qa-stack up [name]        start (idempotent); prints the URLs when healthy
+#   qa-stack urls [name]      app URLs, one `<app>: <url>` per line
+#   qa-stack env [name]       the stack's env overrides, shell-sourceable
+#   qa-stack sql [name] [-e "<SQL>"]   the stack's database (stdin without -e)
+#   qa-stack test [name] -- <cmd>   cmd on a fresh test database, dropped after
+#   qa-stack slots            who holds this machine's stack slots
+#   qa-stack down [name]      stop everything and delete the stack's data
+# name defaults to the worktree directory. Per-repo settings: qa-stack.conf.
+# Contract: ~/.dotfiles/claude/plugin/reference/qa-stack.md
+set -euo pipefail
+
+cmd=${1:?usage: qa-stack up|urls|env|sql|test|slots|down [name]}
+shift
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+root=$(git -C "$here" rev-parse --show-toplevel)
+main=$(dirname "$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)")
+slug() { tr 'A-Z' 'a-z' <<<"$1" | sed 's/[^a-z0-9]/-/g; s/^-*//' | cut -c1-30 | sed 's/-*$//'; }
+if [[ $# -gt 0 && "$1" != -* ]]; then name=$1; shift; else name=$(slug "$(basename "$root")"); fi
+[[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "name: lowercase letters, digits, -" >&2; exit 2; }
+repo=$(slug "$(basename "$main")")
+project="qa-$repo-$name"
+state="${XDG_CACHE_HOME:-$HOME/.cache}/qa-stack/$repo/$name"
+
+want=${QA_APPS:-}  # QA_APPS=a,b from the caller limits which apps start
+QA_SERVICES="postgres" QA_APPS="web" QA_ENV_FILES=".env.local" QA_HEALTH_PATH="/"
+QA_INSTALL="pnpm install --frozen-lockfile --prefer-offline"
+qa_env() { :; }
+qa_setup() { :; }
+# shellcheck source=/dev/null
+. "$here/qa-stack.conf"
+conf_apps=$QA_APPS
+[[ -z "$want" ]] || QA_APPS=${want//,/ }
+
+dc() { docker compose -p "$project" -f "$here/qa-stack.compose.yml" $(for s in $QA_SERVICES; do printf -- '--profile %s ' "$s"; done) "$@"; }
+has() { [[ " $QA_SERVICES " == *" $1 "* ]]; }
+hostport() { dc port "$1" "$2" 2>/dev/null | head -1 | sed 's/.*://'; }
+free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
+app_port() { sed -n "s/^$1=//p" "$state/ports" 2>/dev/null || true; }
+listener() { lsof -nP -iTCP:"$1" -sTCP:LISTEN -t 2>/dev/null | head -1 || true; }
+kill_tree() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c"; done; kill "$1" 2>/dev/null || true; }
+ours() { # is $1 the recorded app process $2, or one of its descendants?
+  local p=$1
+  while [[ -n "$p" && "$p" != 1 && "$p" != 0 ]]; do [[ "$p" == "$2" ]] && return 0; p=$(ps -o ppid= -p "$p" | tr -d ' '); done
+  return 1
+}
+# the app's recorded pid, only while that pid is still the process we started
+# (same start time), so a reused pid after a reboot is never killed
+started() { ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//'; }
+app_pid() {
+  local pid start
+  [[ -f "$state/$1.pid" ]] || return 0
+  read -r pid start <"$state/$1.pid"
+  [[ -n "$pid" && "$(started "$pid")" == "$start" ]] && echo "$pid"
+  return 0
+}
+# containers' ids and start times: changes whenever their tmpfs data is gone
+services_key() { local ids; ids=$(dc ps -q); [[ -z "$ids" ]] || docker inspect -f '{{.Id}} {{.State.StartedAt}}' $ids | sort; }
+check_apps() { # every app to start is in the conf and has its qa_app_<name>
+  local a
+  for a in $QA_APPS; do
+    [[ " $conf_apps " == *" $a "* ]] || { echo "unknown app $a (qa-stack.conf has: $conf_apps)" >&2; exit 2; }
+    declare -F "qa_app_$a" >/dev/null || { echo "qa-stack.conf: no qa_app_$a" >&2; exit 2; }
+  done
+}
+urls() { for a in $QA_APPS; do echo "$a: http://localhost:$(app_port "$a")"; done; }
+need_up() { [[ -f "$state/env" ]] || { echo "no stack $name: run qa-stack up first" >&2; exit 1; }; }
+
+# Slots cap how many stacks run at once on this machine, across repos and
+# kits (QA_MAX_STACKS, default 3): taking one is an atomic mkdir; its owner
+# file holds the stack's state dir, and a slot whose state dir is gone is
+# stale and gets reclaimed. Format: the contract, qa-stack.md.
+slots="${XDG_CACHE_HOME:-$HOME/.cache}/qa-stack/slots"
+slot_held() { grep -lx "$state" "$slots"/*/owner 2>/dev/null | head -1 || true; }
+take_slot() {
+  local i max=${QA_MAX_STACKS:-3} waited=0 o
+  mkdir -p "$slots"
+  [[ -n "$(slot_held)" ]] && return 0
+  while :; do
+    for o in "$slots"/*/owner; do [[ -f "$o" && ! -d "$(cat "$o")" ]] && rm -rf "$(dirname "$o")"; done
+    for ((i = 1; i <= max; i++)); do
+      if mkdir "$slots/$i" 2>/dev/null; then echo "$state" >"$slots/$i/owner"; return 0; fi
+    done
+    ((waited)) || echo "waiting for a free stack slot ($max in use: $(sed "s|$HOME|~|" "$slots"/*/owner | tr '\n' ' '))"
+    waited=1
+    ((SECONDS - t0 < ${QA_SLOT_WAIT:-1800})) || { echo "no stack slot after $((SECONDS - t0))s" >&2; rmdir "$state" 2>/dev/null; exit 1; }
+    sleep 10
+  done
+}
+
+# gitignored env files: the worktree's copy (.worktreeinclude), else main's
+env_file() { if [[ -f "$root/$1" ]]; then echo "$root/$1"; elif [[ -f "$main/$1" ]]; then echo "$main/$1"; fi; }
+load_dotenv() { # KEY=value lines into the environment; no multiline values
+  local line k v
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line=${line#export }
+    [[ "$line" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
+    k=${BASH_REMATCH[1]} v=${BASH_REMATCH[2]}
+    if [[ "$v" =~ ^\"(.*)\"$ || "$v" =~ ^\'(.*)\'$ ]]; then v=${BASH_REMATCH[1]}; else v=${v%%[[:space:]]#*}; fi
+    export "$k=$v"
+  done <"$1"
+}
+# env files, then the stack's overrides on top; dotenv libraries and Next
+# never override variables already set, so the overrides win in the apps too
+with_env() (
+  local f
+  for f in $QA_ENV_FILES; do f=$(env_file "$f"); [[ -z "$f" ]] || load_dotenv "$f"; done
+  set -a; . "${QA_ENV_OVERRIDES:-$state/env}"; set +a
+  "$@"
+)
+
+write_env() { # [db] [file]: the overrides, pointed at database db
+  local a db=${1:-qa} out=${2:-$state/env}
+  export QA_NAME=$name
+  for a in $conf_apps; do
+    export "QA_PORT_$(tr a-z- A-Z_ <<<"$a")=$(app_port "$a")"
+    export "QA_URL_$(tr a-z- A-Z_ <<<"$a")=http://localhost:$(app_port "$a")"
+  done
+  if has postgres; then export QA_DATABASE_URL="postgresql://qa:qa@127.0.0.1:$(hostport postgres 5432)/$db"; fi
+  if has mysql; then export QA_DATABASE_URL="mysql://root:qa@127.0.0.1:$(hostport mysql 3306)/$db"; fi
+  if has redis; then export QA_REDIS_URL="redis://127.0.0.1:$(hostport redis 6379)"; fi
+  qa_env | while IFS= read -r line; do
+    [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] && printf '%s=%q\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+  done >"$out"
+}
+
+# refuses to start while any data-store URL the apps will see points off this
+# machine (a remote dev DB in .env.local that qa_env forgot to override)
+check_local() {
+  local bad
+  bad=$(with_env env | grep -E '^[A-Za-z0-9_]+=(postgres(ql)?|mysql|redis|rediss|mongodb(\+srv)?)://' |
+    grep -vE '://([^@/]*@)?(127\.0\.0\.1|localhost)[:/]' | cut -d= -f1 || true)
+  [[ -z "$bad" ]] || { echo "refusing: points off this machine, override in qa_env: $bad" >&2; exit 1; }
+}
+
+wait_db() {
+  local deadline=$((SECONDS + 60))
+  until { has postgres && dc exec -T postgres pg_isready -U qa -d qa >/dev/null 2>&1; } ||
+    { has mysql && dc exec -T mysql mysql -uroot -pqa -e 'select 1' qa >/dev/null 2>&1; } ||
+    ! { has postgres || has mysql; }; do
+    ((SECONDS < deadline)) || { echo "database not ready after 60s" >&2; exit 1; }
+    sleep 1
+  done
+}
+
+wait_http() { # app pid
+  local p code deadline=$((SECONDS + 300))
+  p=$(app_port "$1")
+  while ((SECONDS < deadline)); do
+    code=$(curl -s -o /dev/null -m 60 -w '%{http_code}' "http://localhost:$p$QA_HEALTH_PATH" || true)
+    if [[ "$code" != 000 && "$code" != 5* ]]; then echo "healthy: $1 (:$p$QA_HEALTH_PATH → $code)"; return; fi
+    kill -0 "$2" 2>/dev/null || { echo "$1 exited:" >&2; tail -20 "$state/$1.log" >&2; exit 1; }
+    sleep 2
+  done
+  echo "$1 not healthy after 5 min (log: $state/$1.log)" >&2; exit 1
+}
+
+case "$cmd" in
+up)
+  t0=$SECONDS
+  check_apps
+  mkdir -p "$state"
+  take_slot
+  echo "services: $QA_SERVICES (compose project $project)"
+  out=$(dc up -d --quiet-pull 2>&1) || { echo "docker compose up failed:" >&2; echo "$out" >&2; exit 1; }
+  grep -vE 'Pull|Wait|Running|Start|Creat|Network|Volume|Healthy' <<<"$out" || true
+  # app ports after Docker's, so they can't collide; a saved port now held by
+  # something that isn't this stack gets a new one
+  touch "$state/ports"
+  for a in $conf_apps; do
+    p=$(app_port "$a") l=""
+    [[ -n "$p" ]] && l=$(listener "$p")
+    [[ -n "$p" ]] && { [[ -z "$l" ]] || ours "$l" "$(app_pid "$a")"; } && continue
+    [[ -n "$(app_pid "$a")" ]] && { kill_tree "$(app_pid "$a")"; rm -f "$state/$a.pid"; }
+    sed -i '' "/^$a=/d" "$state/ports"
+    echo "$a=$(free_port)" >>"$state/ports"
+  done
+  write_env
+  check_local
+  wait_db
+  echo "services ready (+$((SECONDS - t0))s)"
+
+  cd "$root"
+  [[ -d node_modules ]] || { echo "install: $QA_INSTALL"; $QA_INSTALL >"$state/install.log" 2>&1 || { tail -20 "$state/install.log" >&2; exit 1; }; }
+  # data lives on tmpfs: a restarted or recreated container comes back empty
+  key=$(services_key)
+  if [[ "$(cat "$state/setup.done" 2>/dev/null)" != "$key" ]]; then
+    # in the background so errexit holds inside qa_setup: a failed step stops it
+    with_env qa_setup >"$state/setup.log" 2>&1 &
+    wait $! || { echo "setup failed:" >&2; tail -30 "$state/setup.log" >&2; exit 1; }
+    echo "$key" >"$state/setup.done"
+    echo "setup done (+$((SECONDS - t0))s)"
+  fi
+
+  for a in $QA_APPS; do
+    p=$(app_port "$a")
+    pid=$(app_pid "$a")
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then echo "up: $a"; continue; fi
+    (trap '' HUP; export PORT=$p; cd "$root"; with_env "qa_app_$a") >"$state/$a.log" 2>&1 </dev/null &
+    echo "$! $(started "$!")" >"$state/$a.pid"
+    echo "starting: $a on :$p"
+  done
+  for a in $QA_APPS; do wait_http "$a" "$(app_pid "$a")"; done
+  echo "up in $((SECONDS - t0))s"
+  urls
+  ;;
+urls) need_up; urls ;;
+env) need_up; cat "$state/env" ;;
+sql)
+  need_up
+  if [[ "${1:-}" == -e ]]; then shift; q=${1:?sql -e "<SQL>"}; shift; else q=""; fi
+  if has postgres; then
+    if [[ -n "$q" ]]; then dc exec -T postgres psql -U qa -d qa -v ON_ERROR_STOP=1 -c "$q" "$@"; else dc exec -T postgres psql -U qa -d qa -v ON_ERROR_STOP=1 "$@"; fi
+  elif has mysql; then
+    if [[ -n "$q" ]]; then dc exec -T mysql mysql -uroot -pqa qa -e "$q" "$@"; else dc exec -T mysql mysql -uroot -pqa qa "$@"; fi
+  else echo "no database in QA_SERVICES" >&2; exit 1; fi
+  ;;
+test) # the test command creates its own schema; the stack's data stays untouched
+  need_up
+  [[ "${1:-}" == -- ]] && shift
+  (($#)) || { echo 'usage: qa-stack test [name] -- <cmd>' >&2; exit 2; }
+  if has postgres; then
+    dc exec -T postgres dropdb -U qa --if-exists qa_test
+    dc exec -T postgres createdb -U qa qa_test
+    drop_test() { dc exec -T postgres dropdb -U qa --if-exists qa_test; }
+  elif has mysql; then
+    dc exec -T mysql mysql -uroot -pqa -e 'drop database if exists qa_test; create database qa_test' 2>/dev/null
+    drop_test() { dc exec -T mysql mysql -uroot -pqa -e 'drop database if exists qa_test' 2>/dev/null; }
+  else drop_test() { :; }; fi
+  write_env qa_test "$state/test.env"
+  rc=0
+  (cd "$root"; QA_ENV_OVERRIDES=$state/test.env with_env "$@") || rc=$?
+  drop_test
+  exit "$rc"
+  ;;
+slots)
+  for o in "$slots"/*/owner; do [[ -f "$o" ]] && echo "$(basename "$(dirname "$o")") $(sed "s|$HOME|~|" "$o")"; done
+  true
+  ;;
+down)
+  docker info >/dev/null 2>&1 || { echo "docker unreachable: kept the state and slot; run down again once Docker is up" >&2; exit 1; }
+  ports=""
+  for a in $conf_apps; do
+    ports+=" $(app_port "$a")"
+    [[ -n "$(app_pid "$a")" ]] && kill_tree "$(app_pid "$a")"
+  done
+  out=$(dc down -v --remove-orphans 2>&1) || { echo "docker compose down failed (state and slot kept):" >&2; echo "$out" >&2; exit 1; }
+  h=$(slot_held); [[ -z "$h" ]] || rm -rf "$(dirname "$h")"
+  rm -rf "$state"
+  sleep 1
+  left=$(docker ps -aq --filter "label=com.docker.compose.project=$project"
+    docker volume ls -q --filter "label=com.docker.compose.project=$project"
+    for p in $ports; do [[ -z "$(listener "$p")" ]] || echo "port $p still listening"; done)
+  [[ -z "$left" ]] || { echo "left behind: $left" >&2; exit 1; }
+  echo "down: $project, nothing left"
+  ;;
+*) echo "unknown command $cmd" >&2; exit 2 ;;
+esac

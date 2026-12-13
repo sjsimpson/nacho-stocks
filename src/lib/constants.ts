@@ -8,3 +8,5 @@ export const ACCOUNT_TYPES = ['student', 'teacher'] as const
 export type AccountType = (typeof ACCOUNT_TYPES)[number]
 
 export const TEACHER_ROLES = ['owner', 'admin'] as const
+
+export const TAGLINE = 'Real learning; fake cheese'
