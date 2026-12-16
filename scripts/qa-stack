@@ -26,6 +26,7 @@ state="${XDG_CACHE_HOME:-$HOME/.cache}/qa-stack/$repo/$name"
 
 want=${QA_APPS:-}  # QA_APPS=a,b from the caller limits which apps start
 QA_SERVICES="postgres" QA_APPS="web" QA_ENV_FILES=".env.local" QA_HEALTH_PATH="/"
+QA_TEST_ENV_FILES=".env.test"
 QA_INSTALL="pnpm install --frozen-lockfile --prefer-offline"
 qa_env() { :; }
 qa_setup() { :; }
@@ -106,7 +107,7 @@ load_dotenv() { # KEY=value lines into the environment; no multiline values
 # never override variables already set, so the overrides win in the apps too
 with_env() (
   local f
-  for f in $QA_ENV_FILES; do f=$(env_file "$f"); [[ -z "$f" ]] || load_dotenv "$f"; done
+  for f in $QA_ENV_FILES ${QA_TEST:+$QA_TEST_ENV_FILES}; do f=$(env_file "$f"); [[ -z "$f" ]] || load_dotenv "$f"; done
   set -a; . "${QA_ENV_OVERRIDES:-$state/env}"; set +a
   "$@"
 )
@@ -126,13 +127,17 @@ write_env() { # [db] [file]: the overrides, pointed at database db
   done >"$out"
 }
 
-# refuses to start while any data-store URL the apps will see points off this
-# machine (a remote dev DB in .env.local that qa_env forgot to override)
+# refuses while any data-store URL the apps (or `test`'s command) will see
+# isn't one of this stack's own containers: a remote dev DB, or the main
+# checkout's local one (e.g. .env.test's second DB) that qa_env didn't override
+stack_ports() { for c in $(dc ps -q); do docker port "$c"; done | sed -n 's/.*:\([0-9][0-9]*\)$/\1/p'; }
 check_local() {
-  local bad
-  bad=$(with_env env | grep -E '^[A-Za-z0-9_]+=(postgres(ql)?|mysql|redis|rediss|mongodb(\+srv)?)://' |
-    grep -vE '://([^@/]*@)?(127\.0\.0\.1|localhost)[:/]' | cut -d= -f1 || true)
-  [[ -z "$bad" ]] || { echo "refusing: points off this machine, override in qa_env: $bad" >&2; exit 1; }
+  local ports bad="" k url
+  ports=" $(stack_ports | tr '\n' ' ') "
+  while IFS='=' read -r k url; do
+    [[ "$url" =~ ://([^@/]*@)?(127\.0\.0\.1|localhost):([0-9]+)([/?]|$) && "$ports" == *" ${BASH_REMATCH[3]} "* ]] || bad+=" $k"
+  done < <(with_env env | grep -E '^[A-Za-z0-9_]+=(postgres(ql)?|mysql|redis|rediss|mongodb(\+srv)?)://' || true)
+  [[ -z "$bad" ]] || { echo "refusing: not this stack's services, override in qa_env:$bad" >&2; exit 1; }
 }
 
 wait_db() {
@@ -230,8 +235,9 @@ test) # the test command creates its own schema; the stack's data stays untouche
     drop_test() { dc exec -T mysql mysql -uroot -pqa -e 'drop database if exists qa_test' 2>/dev/null; }
   else drop_test() { :; }; fi
   write_env qa_test "$state/test.env"
+  QA_TEST=1 QA_ENV_OVERRIDES=$state/test.env check_local
   rc=0
-  (cd "$root"; QA_ENV_OVERRIDES=$state/test.env with_env "$@") || rc=$?
+  (cd "$root"; QA_TEST=1 QA_ENV_OVERRIDES=$state/test.env with_env "$@") || rc=$?
   drop_test
   exit "$rc"
   ;;
